@@ -2,7 +2,8 @@
 
 **Author:** Shuchang Hu  
 **Task:** AI Sweden Master's Thesis Selection Task — Swedish Grammaticality Scoring  
-**Code / Model / Dataset:** *(Fill in GitHub URL, Hugging Face Model ID, and Hugging Face Dataset ID after publishing)*
+**Code:** https://github.com/chunke2/AI-Sweden  
+**Model / Dataset:** *(Fill in Hugging Face Model ID and Hugging Face Dataset ID after running `publish_hf.py`)*
 
 ---
 
