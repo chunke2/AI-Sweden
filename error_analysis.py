@@ -3,11 +3,12 @@ Comprehensive evaluation and qualitative error analysis for Swedish grammaticali
 
 Evaluates a model directory on:
   1. Starter held-out test set (starter_repo/data/test.jsonl + test_labels.jsonl)
-  2. DaLAJ validation set (data/val_dalaj.jsonl)
-  3. Graded synthetic validation set (data/val_graded.jsonl)
+  2. DaLAJ Dev validation set (data/val_dalaj.jsonl)
+  3. DaLAJ Test blind human test set (data/test_dalaj.jsonl)
+  4. Graded synthetic validation set (data/val_graded.jsonl)
 
-Also extracts concrete failure modes (false positives, false negatives, and
-worst score errors) for the paper's Limitations section.
+Also extracts concrete failure modes (false positives and false negatives)
+for the paper's Limitations section.
 """
 
 import argparse
@@ -22,9 +23,17 @@ from sklearn.metrics import roc_auc_score
 from predict import predict_scores
 
 
-def eval_split(name: str, texts: list[str], y_score: list[float], y_label: list[str], model_path: str, batch_size: int):
+def eval_split(
+    name: str,
+    texts: list[str],
+    y_score: list[float],
+    y_label: list[str],
+    model_path: str,
+    batch_size: int,
+    device: str = "",
+):
     t0 = time.perf_counter()
-    preds = predict_scores(texts, model_path=model_path, batch_size=batch_size)
+    preds = predict_scores(texts, model_path=model_path, batch_size=batch_size, device_override=device)
     elapsed = time.perf_counter() - t0
 
     sp = float(spearmanr(y_score, preds).correlation)
@@ -39,12 +48,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True, help="Path to local HF model dir or HF model ID")
     parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--device", default="", help="Optional device override: cuda or cpu")
     parser.add_argument("--out-json", type=str, default="", help="Optional path to save analysis JSON")
     args = parser.parse_args()
 
-    print(f"Evaluating model: {args.model}\n")
+    print(f"Evaluating model: {args.model} (device={args.device or 'auto'})\n")
     print("| Split | N | Spearman | ROC-AUC | MAE | Time | Samples/min |")
     print("|---|---|---|---|---|---|---|")
+
+    metrics = {}
 
     # 1. Starter test set
     test_rows = [json.loads(l) for l in open("starter_repo/data/test.jsonl", encoding="utf-8")]
@@ -52,28 +64,46 @@ def main():
     t_texts = [r["text"] for r in test_rows]
     t_scores = [lbl_map[r["id"]]["score"] for r in test_rows]
     t_labels = [lbl_map[r["id"]]["label"] for r in test_rows]
-    t_preds, m_test = eval_split("Starter Test", t_texts, t_scores, t_labels, args.model, args.batch_size)
+    t_preds, metrics["starter_test"] = eval_split(
+        "Starter Test", t_texts, t_scores, t_labels, args.model, args.batch_size, args.device
+    )
 
-    # 2. DaLAJ val
+    # 2. DaLAJ Dev
     d_rows = [json.loads(l) for l in open("data/val_dalaj.jsonl", encoding="utf-8")]
-    d_preds, m_dalaj = eval_split(
-        "DaLAJ Val",
+    _, metrics["dalaj_val"] = eval_split(
+        "DaLAJ Dev",
         [r["text"] for r in d_rows],
         [r["score"] for r in d_rows],
         [r["label"] for r in d_rows],
         args.model,
         args.batch_size,
+        args.device,
     )
 
-    # 3. Graded synthetic val
+    # 3. DaLAJ Test (strictly blind human test set)
+    dt_path = Path("data/test_dalaj.jsonl")
+    if dt_path.exists():
+        dt_rows = [json.loads(l) for l in open(dt_path, encoding="utf-8")]
+        _, metrics["dalaj_test"] = eval_split(
+            "DaLAJ Test (blind)",
+            [r["text"] for r in dt_rows],
+            [r["score"] for r in dt_rows],
+            [r["label"] for r in dt_rows],
+            args.model,
+            args.batch_size,
+            args.device,
+        )
+
+    # 4. Graded synthetic val
     g_rows = [json.loads(l) for l in open("data/val_graded.jsonl", encoding="utf-8")]
-    g_preds, m_graded = eval_split(
+    g_preds, metrics["graded_val"] = eval_split(
         "Graded Val",
         [r["text"] for r in g_rows],
         [r["score"] for r in g_rows],
         [r["label"] for r in g_rows],
         args.model,
         args.batch_size,
+        args.device,
     )
 
     # Qualitative error analysis on Starter Test
@@ -88,9 +118,7 @@ def main():
             "abs_err": round(abs(y_s - p), 4),
         })
 
-    # Worst false positives (poor text scored high)
-    fps = sorted([e for e in errors if e["true_label"] == "poor"], key=lambda x: -x["pred_score"])[:5]
-    # Worst false negatives (good text scored low)
+    fps = sorted([e for e in errors if e["true_label"] == "poor"], key=lambda x: -x["pred_score"])[:8]
     fns = sorted([e for e in errors if e["true_label"] == "good"], key=lambda x: x["pred_score"])[:5]
 
     print("\n--- Top False Positives (poor text scored high) ---")
@@ -102,14 +130,25 @@ def main():
         print(f"  [true={e['true_score']:.2f}, pred={e['pred_score']:.3f}] {e['text']}")
 
     # Mean predicted score per error count on Graded Val
-    by_src = {}
+    by_bucket: dict[str, list[float]] = {}
     for r, p in zip(g_rows, g_preds):
-        by_src.setdefault(r["source"], []).append(p)
+        src = r["source"]
+        if src.endswith("_clean"):
+            b = "0_errors_clean"
+        elif src.endswith("_1err"):
+            b = "1_error"
+        elif src.endswith("_2err"):
+            b = "2_errors"
+        elif src.endswith("_3err"):
+            b = "3_errors"
+        else:
+            b = src
+        by_bucket.setdefault(b, []).append(p)
     print("\n--- Calibration on Graded Val (mean predicted score by corruption level) ---")
-    for src in ("synthetic_clean", "synthetic_1err", "synthetic_2err", "synthetic_3err"):
-        vals = by_src.get(src, [])
+    for b in ("0_errors_clean", "1_error", "2_errors", "3_errors"):
+        vals = by_bucket.get(b, [])
         if vals:
-            print(f"  {src:16s}: n={len(vals):3d}, mean_pred={np.mean(vals):.3f}, std={np.std(vals):.3f}")
+            print(f"  {b:16s}: n={len(vals):4d}, mean_pred={np.mean(vals):.3f}, std={np.std(vals):.3f}")
 
     if args.out_json:
         Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
@@ -117,10 +156,11 @@ def main():
             json.dump(
                 {
                     "model": args.model,
-                    "metrics": {"starter_test": m_test, "dalaj_val": m_dalaj, "graded_val": m_graded},
+                    "device": args.device or "auto",
+                    "metrics": metrics,
                     "false_positives": fps,
                     "false_negatives": fns,
-                    "graded_calibration": {k: float(np.mean(v)) for k, v in by_src.items()},
+                    "graded_calibration": {k: float(np.mean(v)) for k, v in by_bucket.items()},
                 },
                 f,
                 indent=2,

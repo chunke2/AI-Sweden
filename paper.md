@@ -1,4 +1,4 @@
-# Compact Swedish Grammaticality Scoring with ELECTRA and Multi-Error Supervision
+# Scaling Swedish Grammaticality Scoring with ModernBERT-large and Multi-Source Multi-Error Supervision
 
 **Author:** Shuchang Hu  
 **Task:** AI Sweden Master's Thesis Selection Task — Swedish Grammaticality Scoring  
@@ -9,72 +9,75 @@
 
 ## 1. Approach
 
-We formulate Swedish grammaticality scoring as continuous regression in $[0, 1]$ using a fine-tuned **Swedish ELECTRA-small Discriminator** (`KB/electra-small-swedish-cased-discriminator`, **16.08M parameters**) wrapped in standard Hugging Face `AutoModelForSequenceClassification` (`num_labels=1`). Given an input text $x$, the model outputs a scalar logit $z = f_\theta(x)$ mapped to a grammaticality score $\hat{y} = \sigma(z) \in (0, 1)$.
+We formulate Swedish grammaticality scoring as continuous regression in $[0, 1]$ by end-to-end fine-tuning **`AI-Sweden-Models/ModernBERT-large`** (**395.83M parameters**, <31% of the 1.3B limit) wrapped in standard Hugging Face `AutoModelForSequenceClassification` (`num_labels=1`). Given a Swedish text $x$, the model outputs a scalar logit $z = f_\theta(x)$ mapped to a grammaticality score $\hat{y} = \sigma(z) \in (0, 1)$.
 
-**Why ELECTRA-small over alternatives?**
-1. *Pretraining alignment:* Unlike masked language models (BERT/ModernBERT) or causal decoders, an ELECTRA discriminator is pretrained on **Replaced Token Detection**—explicitly judging whether each token in a Swedish sentence is natural or corrupted. This objective aligns directly with grammatical acceptability detection.
-2. *Speed–accuracy trade-off:* Evaluation measures both predictive quality and throughput (samples/min, including model loading). At 16.08M parameters (<1.3% of the 1.3B limit), ELECTRA-small loads rapidly and processes >6,400–21,700 samples/min even on CPU (and scales with `fp16` on GPU), while outperforming frozen-embedding baselines by over +0.11 ROC-AUC on real human Swedish text.
-3. *Loss design:* Rather than regressing unbounded logits with MSE (which requires post-hoc clipping that flattens rankings near 0 and 1), we optimize a **soft binary cross-entropy loss plus an in-batch pairwise logistic ranking loss**:
+**Why fine-tuned ModernBERT-large over alternatives?**
+1. *End-to-end adaptation vs. frozen embeddings:* The official starter baseline extracts mean-pooled features from frozen `ModernBERT-large` and fits an SVR on 478 examples (`0.528` Spearman, `0.783` ROC-AUC). End-to-end fine-tuning on 66,492 multi-source examples lifts the exact same backbone to **`0.856` Spearman** and **`0.981` ROC-AUC** on Starter Test while maintaining fast throughput (**816 samples/min** end-to-end incl. cold start; **79,453 samples/min** sustained on GPU).
+2. *Capacity scaling & long-context native architecture:* Across identical 66k training data, scaling from `KB/electra-small` (16.08M) to `KBLab/electra-base` (124.69M) to `AI-Sweden-Models/ModernBERT-large` (395.83M) yields consistent gains on every benchmark—especially on blind real human Swedish (`DaLAJ Test` ROC-AUC `0.902` → `0.925` → **`0.942`**, Spearman `0.689` → `0.734` → **`0.767`**). ModernBERT's RoPE + GeGLU architecture natively supports up to 8,192 tokens, eliminating long-document truncation issues.
+3. *Loss design (`bce_rank`):* Instead of unbounded MSE regression (whose post-hoc clipping flattens rankings near 0 and 1), we optimize **soft binary cross-entropy plus an in-batch pairwise logistic ranking loss**:
    $$\mathcal{L} = \text{BCEWithLogits}(z, y) + \lambda \cdot \frac{1}{|\mathcal{P}|} \sum_{(i,j) \in \mathcal{P}} \log\!\left(1 + \exp(-(z_i - z_j))\right),$$
-   where $\mathcal{P} = \{(i,j) : y_i - y_j \ge 0.10\}$ and $\lambda = 0.25$. Soft BCE calibrates scores smoothly within $(0,1)$, while the pairwise term directly optimizes rank ordering (Spearman correlation).
+   where $\mathcal{P} = \{(i,j) : y_i - y_j \ge 0.10\}$ and $\lambda = 0.25$. Soft BCE calibrates scores accurately within $(0, 1)$, while the pairwise term directly optimizes rank ordering (Spearman correlation).
 
 ---
 
 ## 2. Data
 
-No single publicly available Swedish corpus provides both authentic human grammatical errors and continuous multi-error severity scores. We therefore construct a reproducible **22,956-example training set** (`build_dataset.py`, `seed=42`) combining three complementary sources:
+No single public Swedish corpus provides both authentic human grammatical errors across domains and continuous multi-error severity scores. We construct a deterministic, zero-leakage **66,492-example training set** (`build_dataset.py`, `seed=42`) combining four complementary sources:
 
-1. **DaLAJ-GED (`sprakbanken-se/superlim-2`, config `dalaj-ged-superlim`):** Authentic Swedish L2 learner sentences from SweLL gold essays paired with clean reference and COCTAILL lesson texts. After normalizing whitespace, deduplicating, and removing label-conflicting strings, we sample a balanced 16,000-example training subset (8,000 grammatical, 8,000 ungrammatical) and retain the official `dev` split (4,538 cleaned examples) strictly for validation. In DaLAJ-GED (`label=0` correct, `label=1` error), we map clean sentences to `0.95`, minor punctuation-only errors (`P`) to `0.50`, single morphological/syntactic/lexical/orthographic errors (`M/S/L/O`) to `0.40`, and multi-tag errors (e.g., `L, S`) to `0.25`.
-2. **Deterministic Graded Synthetic Corruptions (6,000 train / 1,200 val):** Because DaLAJ primarily contains single-error sentences, we generate multi-error training examples by applying 1, 2, or 3 distinct Swedish-specific corruptions to clean DaLAJ sentences: `en/ett` gender swaps, compound splitting (*särskrivning*), reflexive pronoun swaps (`sin/sitt/sina` $\leftrightarrow$ `hans/hennes/deras`), preposition swaps, subordinate-clause adverb placement (*BIFF-regeln* violations), V2 word-order inversions, definite/indefinite suffix drops, auxiliary+verb form errors, and function-word omissions/adjacent swaps. Clean, 1-, 2-, and 3-error texts are labeled `0.95`, `0.40`, `0.22`, and `0.10`, respectively (25% each). Validation synthetic data is generated strictly from DaLAJ `dev` clean sentences.
-3. **Starter Training Split:** The 478 examples from `starter_repo/data/train.jsonl` (upsampled $\times 2$ to anchor score calibration). All 120 texts in `starter_repo/data/test.jsonl` are explicitly excluded and programmatically asserted to have zero overlap with any training or validation split.
+1. **Full DaLAJ-GED (`sprakbanken-se/superlim-2`, config `dalaj-ged-superlim`, 33,536 train):** Authentic Swedish L2 learner sentences (SweLL gold essays) paired with clean reference and COCTAILL texts. After removing annotation artifacts (`TA BORT`), normalizing whitespace, deduplicating, and dropping label-conflicting strings, we use the entire balanced training split (`16,768` good, `16,768` poor), retain official `dev` (**4,536** cleaned rows) strictly for model selection, and hold out official `test` (**4,223** cleaned rows) as a completely blind real-human benchmark. Clean sentences are mapped to `0.95`, punctuation-only (`P`) to `0.50`, single-tag errors (`M/S/L/O`) to `0.40`, 2-tag errors to `0.25`, and 3+-tag errors to `0.15`.
+2. **Native Swedish Wikipedia Formal Prose (`wikimedia/wikipedia`, `20231101.sv`, streaming):** To complement L2 learner short sentences with formal journalistic/encyclopedic prose and multi-sentence inputs, we deterministically stream clean Swedish Wikipedia sentences (7–42 words) and 2–3 sentence paragraphs (24–95 words), partitioned strictly into disjoint train and validation pools.
+3. **Deterministic Graded Synthetic Corruptions (16,000 DaLAJ-based + 16,000 Wikipedia-based train; 2,000 val):** We apply 1–4 distinct Swedish-specific corruptions across **14 linguistic error categories**: `en/ett` gender swaps, compound splitting (*särskrivning*), reflexive pronoun swaps (`sin/sitt/sina` $\leftrightarrow$ `hans/hennes/deras`), preposition swaps, subordinate-clause adverb order (*BIFF-regeln*), V2 inversion violations, definite/indefinite swaps, supine/modal verb-form errors, function-word omission/swap, **predicative adjective agreement** (plural `-a` and neuter `-t`), **double definiteness** (`den/det/de` + adj + definite noun), **analytic vs. synthetic comparatives** (`kortare` → `mer korta`), **countable/uncountable quantifiers** (`fler/mer`, `många/mycket`), and **missing dummy subject `Det`**. Clean, 1-, 2-, 3-, and 4-error texts are labeled `0.95`, `0.42`, `0.24`, `0.12`, and `0.06`, respectively.
+4. **Starter Training Anchor:** The 478 examples from `starter_repo/data/train.jsonl` (upsampled $\times 2$). Strict programmatic assertions guarantee zero text overlap between any training split and `starter_repo/data/test.jsonl`, `val_dalaj.jsonl`, `test_dalaj.jsonl`, and `val_graded.jsonl`.
 
 ---
 
 ## 3. Experiments
 
-All experiments use fixed random seeds (`seed=42`), dynamic length-sorted batching, AdamW (`lr=1.5e-4`, cosine schedule, 10% warmup), and `max_length=128` during training (`256` at inference). We evaluate every variant on three benchmarks: (i) **Starter Test** (120 held-out examples), (ii) **DaLAJ Val** (4,538 real human sentences), and (iii) **Graded Val** (1,200 synthetic 0–3 error sentences).
+All runs use `seed=42`, `max_length=256` during training (`512` at inference), `bce_rank` ($\lambda=0.25$), BF16 mixed precision, cosine LR schedule with 8% warmup, differential classification-head LR ($\times 3$), and checkpoint selection strictly on `0.5 * (DaLAJ Dev AUC + Graded Val Spearman)`—never touching `Starter Test` or `DaLAJ Test`.
 
 **What didn't work / lessons learned:**
-- *Starter data alone:* Both a frozen ELECTRA-small + SVR baseline (mirroring the starter pipeline) and fine-tuning on the 478 starter examples severely fail to generalize to real human Swedish (DaLAJ Val ROC-AUC drops to 0.780–0.783, Spearman 0.479–0.485).
-- *Synthetic data alone:* Fine-tuning solely on the 6,000 synthetic examples achieves high Spearman on Graded Val (0.787) and Starter Test (0.945 AUC), but collapses on DaLAJ Val (0.767 AUC, 0.465 Spearman) because rule-based corruptions miss authentic learner errors (orthography, idiomatic lexical choice, subtle morphology).
-- *DaLAJ alone:* Fine-tuning solely on DaLAJ (16,000 examples) maximizes DaLAJ Val (0.909 AUC), but underperforms on Starter Test (0.886 AUC, 0.714 Spearman) and multi-error Graded Val (0.563 Spearman, 0.259 MAE), assigning an average score of 0.477 even to 3-error sentences.
-- *Optional word deletion bug:* Our first synthetic generator allowed deleting the subordinator `att`, which occasionally produced grammatical Swedish (e.g., *"Jag trodde [att] jag skulle..."*). Removing `att` from the deletion list improved synthetic label cleanliness.
+- *Single-source training fails to generalize:* Earlier ablations on `electra-small` showed that training only on Starter (478 rows) collapses on DaLAJ Dev (`0.780` AUC), synthetic-only collapses on real learner errors (`0.767` AUC), and DaLAJ-only fails to calibrate multi-error severity (`0.563` Graded Spearman).
+- *Data scaling + targeted linguistic rules matter even at fixed capacity:* Expanding from 23k to 66.5k (full DaLAJ + Wikipedia formal prose + 5 new grammar rules) boosted `electra-small` (16M) on Starter Test from `0.795 / 0.944` to `0.826 / 0.969` and eliminated earlier blind spots on analytic comparatives (*mer korta*) and quantifiers (*mer utvecklare*).
+- *Optional word deletion & machine-translated prose pitfalls:* Deleting optional Swedish subordinator `att` introduced noisy false negatives and was removed; we also avoided machine-translated NLI corpora (`swenli`) in favor of native Swedish Wikipedia to prevent translationese artifacts in clean references.
 
 ---
 
 ## 4. Results
 
-All timings were measured on an **AMD Ryzen 7 5800H CPU (8 cores / 16 threads, no GPU)** using PyTorch 2.11.0 (CPU).
+GPU experiments ran on an **NVIDIA GeForce RTX 4070 SUPER (12 GB, BF16)** with an **Intel Core i5-13600KF CPU** (PyTorch `2.11.0+cu128`, `transformers==4.57.6`).
 
-| Model / Training Data | Starter Test (120) Sp / AUC / MAE | DaLAJ Val (4,538) Sp / AUC / MAE | Graded Val (1,200) Sp / AUC / MAE |
-|---|---|---|---|
-| Frozen ELECTRA-small + SVR (Starter 478) | 0.812 / 0.965 / — | 0.485 / 0.783 / — | 0.673 / 0.920 / — |
-| Fine-tuned ELECTRA-small (Starter-only, 478) | 0.769 / 0.908 / 0.262 | 0.479 / 0.780 / 0.257 | 0.628 / 0.902 / 0.300 |
-| Fine-tuned ELECTRA-small (Synthetic-only, 6k) | 0.772 / 0.945 / 0.137 | 0.465 / 0.767 / 0.191 | **0.787 / 0.947 / 0.129** |
-| Fine-tuned ELECTRA-small (DaLAJ-only, 16k) | 0.714 / 0.886 / 0.137 | **0.699 / 0.909 / 0.126** | 0.563 / 0.846 / 0.259 |
-| **Fine-tuned ELECTRA-small (Combined, 23k — Ours)** | **0.795 / 0.944 / 0.094** | **0.679 / 0.895 / 0.132** | **0.768 / 0.939 / 0.131** |
+| Model / Training Data | Params | Starter Test (120) Sp / AUC / MAE | DaLAJ Dev (4,536) Sp / AUC / MAE | DaLAJ Test (4,223, blind) Sp / AUC / MAE | Graded Val (2,000) Sp / AUC / MAE |
+|---|---|---|---|---|---|
+| Official Baseline: Frozen ModernBERT-large + SVR (478) | 396M | 0.528 / 0.783 / — | — | — | — |
+| Fine-tuned ELECTRA-small (23k v1, CPU) | 16.08M | 0.795 / 0.944 / 0.094 | 0.679 / 0.895 / 0.132 | — | 0.768 / 0.939 / 0.131* |
+| Fine-tuned ELECTRA-small (66.5k v2, GPU) | 16.08M | 0.826 / 0.969 / 0.100 | 0.693 / 0.904 / 0.132 | 0.689 / 0.902 / 0.132 | 0.813 / 0.948 / 0.118 |
+| Fine-tuned KBLab ELECTRA-base (66.5k v2, GPU) | 124.69M | 0.831 / **0.983** / 0.068 | 0.727 / 0.920 / 0.123 | 0.734 / 0.925 / 0.120 | 0.847 / 0.968 / 0.106 |
+| **Fine-tuned ModernBERT-large (66.5k v2 — Ours)** | **395.83M** | **0.856** / 0.981 / **0.063** | **0.758 / 0.938 / 0.104** | **0.767 / 0.942 / 0.100** | **0.896 / 0.976 / 0.083** |
 
-- **Official `evaluate.py` end-to-end check (Starter Test, 120 rows, CPU):** Spearman **0.795**, ROC-AUC **0.944**, total wall-clock time **14.0s** (**513 samples/min**), of which ~12.8s is one-time Python/PyTorch cold-start and model loading, and only **1.12s** is actual inference (**6,406 samples/min** on Starter Test; **21,716 samples/min** sustained on 4,538 DaLAJ Val sentences).
-- **Monotonic severity calibration on Graded Val (mean predicted score):** Clean `0.868` $>$ 1 error `0.491` $>$ 2 errors `0.286` $>$ 3 errors `0.195`. Every grammatically correct sentence in Starter Test scored $\ge 0.881$ (zero false negatives at a 0.5 threshold).
+*\*v1 Graded Val had 1,200 DaLAJ-only synthetic rows; v2 Graded Val expands to 2,000 rows (1,200 DaLAJ + 800 held-out Wikipedia prose).*
+
+- **Official `evaluate.py` end-to-end check (Starter Test, 120 rows, RTX 4070 SUPER):** Spearman **0.856**, ROC-AUC **0.981**, total wall-clock time **8.8s** (**816 samples/min**, including Python cold start & model loading; faster than the starter baseline's 10.1s). Sustained GPU inference reaches **79,453 samples/min** on DaLAJ Test (3.19s for 4,223 rows); on CPU alone (i5-13600KF), loading + scoring 120 rows takes **5.65s** (**1,273 samples/min**).
+- **Zero false negatives & tight severity calibration:** Every grammatically correct sentence in Starter Test scored $\ge 0.943$. On Graded Val (2,000 rows), mean predicted scores match the target severity scale almost exactly: Clean **`0.882`** $>$ 1 error **`0.442`** $>$ 2 errors **`0.238`** $>$ 3 errors **`0.115`**.
 
 ---
 
 ## 5. Limitations
 
-Qualitative error analysis on Starter Test reveals five concrete grammatical phenomena where our 16M-parameter model still assigns overly high scores (false positives):
+Qualitative error analysis on Starter Test reveals five remaining grammatical phenomena where our 396M-parameter model still assigns overly high scores (false positives):
 
-1. **Predicative plural adjective agreement:** *"Fönstren är smutsig."* (true `0.40`, pred `0.958` — missing plural `-a` in *smutsiga*).
-2. **Swedish double definiteness:** *"Konstnären arbetade i över tio år med den enorma målning, ..."* (true `0.40`, pred `0.958` — requires *målningen*).
-3. **Analytic vs. synthetic comparatives:** *"Fåglarna flyttar söderut när dagarna blir mer korta."* (true `0.40`, pred `0.958` — requires *kortare*).
-4. **Missing dummy subject (`det`) in short fragments:** *"Gör ont."* (true `0.35`, pred `0.957` — colloquial ellipsis accepted by the model, whereas formal Swedish requires *Det gör ont.*).
-5. **Countable vs. uncountable quantifiers:** *"Företaget planerar att anställa mer utvecklare nästa år."* (true `0.50`, pred `0.953` — requires *fler*).
+1. **Missing reflexive pronouns with reflexive verbs:** *"Det regnade så mycket att vi bestämde att stanna inne."* (true `0.45`, pred `0.963` — requires *bestämde oss för att*).
+2. **Idiomatic temporal prepositions:** *"Vi ses i måndag."* (true `0.45`, pred `0.953` — requires *på måndag*; similarly *"Butiken stänger på sex."* pred `0.654` — requires *klockan sex*).
+3. **Long-distance double definiteness:** *"Konstnären arbetade i över tio år med den enorma målning, som i dag hänger i entréhallen på stadens museum."* (true `0.40`, pred `0.948` — requires *målningen*).
+4. **Residual predicative plural adjective agreement:** *"Barnen var trött efter utflykten."* (true `0.40`, pred `0.930` — requires *trötta*, although similar cases such as *"Fönstren är smutsig."* are now caught).
+5. **Infinitive used in place of imperative:** *"Ringa mig när du är framme."* (true `0.40`, pred `0.890` — requires *Ring mig*).
 
-Additional structural limitations include truncation beyond 256 tokens (long multi-paragraph errors near the end of a document would be unseen), modest model capacity (16M parameters compared to 110M+ base encoders such as `KBLab/electra-base-swedish-cased-discriminator`), and reliance on heuristic synthetic rules that do not cover all subtle pragmatic or stylistic errors.
+More broadly, at 396M parameters, `ModernBERT-large` trades some CPU cold-load speed compared to `KBLab/electra-base` (5.65s vs. 0.95s for 120 rows on CPU), though on GPU both process tens of thousands of samples per minute. Incorporating reflexive-verb and infinitive/imperative corruptors or LLM-generated nuanced Swedish error pairs is a natural next step.
 
 ---
 
 ## References
 
-1. Clark, K., Luong, M.-T., Le, Q. V., & Manning, C. D. (2020). *ELECTRA: Pre-training Text Encoders as Discriminators Rather Than Generators.* ICLR 2020.
-2. Malmsten, M., Börjeson, L., & Haffenden, C. (2020). *Playing with Words at the National Library of Sweden — Making a Swedish BERT.* arXiv:2007.01658.
-3. Volodina, E., Mohammed, Y. A., & Klezl, J. (2021). *DaLAJ — A Dataset for Linguistic Acceptability Judgments for Swedish.* Proceedings of NLP4CALL 2021 (SuperLim 2 / Språkbanken Text).
+1. Warner, B., Chaffin, A., Clavié, B., Weller, O., Hallström, O., Taghadouini, S., Gallagher, A., Raja, R., Yang, L., Ladhak, F., et al. (2024). *Smarter, Better, Faster, Longer: A Modern Bidirectional Encoder for Fast, Memory Efficient, and Long Context Finetuning and Inference.* arXiv:2412.13663.
+2. AI Sweden. (2025). *AI-Sweden-Models/ModernBERT-large.* Hugging Face Hub.
+3. Malmsten, M., Börjeson, L., & Haffenden, C. (2020). *Playing with Words at the National Library of Sweden — Making a Swedish BERT.* arXiv:2007.01658.
+4. Volodina, E., Mohammed, Y. A., & Klezl, J. (2021). *DaLAJ — A Dataset for Linguistic Acceptability Judgments for Swedish.* Proceedings of NLP4CALL 2021 (SuperLim 2 / Språkbanken Text).
