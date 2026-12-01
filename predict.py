@@ -16,15 +16,13 @@ from pathlib import Path
 import torch
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-# Local fallback if present; replaced with published Hugging Face Model ID for submission
+# Local fallback if present; update to published Hugging Face Model ID before final submission
 DEFAULT_MODEL = "models/best"
 
 
 def resolve_model_path(model_arg: str) -> str:
     if model_arg:
         return model_arg
-    if Path(DEFAULT_MODEL).exists():
-        return DEFAULT_MODEL
     return DEFAULT_MODEL
 
 
@@ -33,18 +31,24 @@ def predict_scores(
     texts: list[str],
     model_path: str,
     batch_size: int = 64,
-    max_length: int = 256,
+    max_length: int = 512,
+    device_override: str = "",
 ) -> list[float]:
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = device_override or ("cuda" if torch.cuda.is_available() else "cpu")
     if device == "cpu":
         torch.set_num_threads(os.cpu_count() or 8)
+        dtype = torch.float32
+    else:
+        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
 
     tokenizer = AutoTokenizer.from_pretrained(model_path)
-    dtype = torch.float16 if device == "cuda" else torch.float32
     model = AutoModelForSequenceClassification.from_pretrained(
         model_path,
         dtype=dtype,
-    ).to(device).eval()
+    )
+    if hasattr(model.config, "reference_compile"):
+        model.config.reference_compile = False
+    model = model.to(device).eval()
 
     # Sort by character length to minimize padding overhead, then restore original order
     order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
@@ -81,7 +85,8 @@ def main() -> None:
     parser.add_argument("--output", required=True, help="JSONL to write one {'id', 'score'} per line")
     parser.add_argument("--model", default="", help="Hugging Face model ID or local model directory")
     parser.add_argument("--batch-size", type=int, default=64, help="Inference batch size")
-    parser.add_argument("--max-length", type=int, default=256, help="Maximum token length")
+    parser.add_argument("--max-length", type=int, default=512, help="Maximum token length")
+    parser.add_argument("--device", default="", help="Optional device override: cuda or cpu")
     args = parser.parse_args()
 
     with open(args.input, encoding="utf-8") as f:
@@ -94,6 +99,7 @@ def main() -> None:
         model_path=model_path,
         batch_size=args.batch_size,
         max_length=args.max_length,
+        device_override=args.device,
     )
 
     out_path = Path(args.output)

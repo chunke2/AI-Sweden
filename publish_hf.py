@@ -43,6 +43,7 @@ def main():
     ds = DatasetDict({
         "train": load_dataset("json", data_files=str(data_dir / "train_combined.jsonl"), split="train"),
         "validation_dalaj": load_dataset("json", data_files=str(data_dir / "val_dalaj.jsonl"), split="train"),
+        "test_dalaj": load_dataset("json", data_files=str(data_dir / "test_dalaj.jsonl"), split="train"),
         "validation_graded": load_dataset("json", data_files=str(data_dir / "val_graded.jsonl"), split="train"),
     })
     ds.push_to_hub(args.dataset_repo)
