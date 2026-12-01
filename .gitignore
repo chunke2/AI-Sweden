@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+starter_repo/
+data/
+models/
+outputs/
+scores.jsonl
+*.joblib
+.DS_Store
