@@ -4,9 +4,9 @@ A high-accuracy, fast, reproducible Swedish grammaticality scoring model (`[0, 1
 
 ## Overview
 
-- **Model:** Fine-tuned `AI-Sweden-Models/ModernBERT-large` (**395.83M parameters**, <31% of the 1.3B limit, standard Hugging Face `AutoModelForSequenceClassification` with `num_labels=1`, native 8,192-token context).
+- **Model:** Fine-tuned `AI-Sweden-Models/ModernBERT-large` (**395.83M parameters**, <31% of the 1.3B limit, standard Hugging Face `AutoModelForSequenceClassification` with `num_labels=1`, native 8,192-token context), published at [`Chunk1e/swedish-grammaticality-modernbert-large`](https://huggingface.co/Chunk1e/swedish-grammaticality-modernbert-large).
 - **Objective:** Soft `BCEWithLogitsLoss` on continuous targets in `[0, 1]` + in-batch pairwise logistic ranking loss (`bce_rank`).
-- **Training Data (66,492 rows):** Full balanced authentic Swedish L2 learner data from **DaLAJ-GED** (`sprakbanken-se/superlim-2`, 33,536 rows) + deterministic graded multi-error Swedish synthetic corruptions across 14 linguistic error categories applied to clean DaLAJ sentences (16,000 rows) and native **Swedish Wikipedia** formal sentences & multi-sentence paragraphs (16,000 rows) + starter `train.jsonl` (478 × 2). Strictly zero overlap with `starter_repo/data/test.jsonl`, `val_dalaj.jsonl` (DaLAJ `dev`), and `test_dalaj.jsonl` (DaLAJ `test`, blind).
+- **Training Data (66,492 rows):** Published at [`Chunk1e/swedish-grammaticality-scoring`](https://huggingface.co/datasets/Chunk1e/swedish-grammaticality-scoring). Combines full balanced authentic Swedish L2 learner data from **DaLAJ-GED** (`sprakbanken-se/superlim-2`, 33,536 rows) + deterministic graded multi-error Swedish synthetic corruptions across 14 linguistic error categories applied to clean DaLAJ sentences (16,000 rows) and native **Swedish Wikipedia** formal sentences & multi-sentence paragraphs (16,000 rows) + starter `train.jsonl` (478 × 2). Strictly zero overlap with `starter_repo/data/test.jsonl`, `val_dalaj.jsonl` (DaLAJ `dev`), and `test_dalaj.jsonl` (DaLAJ `test`, blind).
 - **Short Paper:** See [`paper.md`](paper.md) for full methodology, scaling experiments, ablations, results, and error analysis.
 
 ## Results (NVIDIA GeForce RTX 4070 SUPER / Intel Core i5-13600KF)

@@ -16,8 +16,8 @@ from pathlib import Path
 import torch
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-# Local fallback if present; update to published Hugging Face Model ID before final submission
-DEFAULT_MODEL = "models/best"
+# Published Hugging Face Model ID (works out-of-the-box without local weights)
+DEFAULT_MODEL = "Chunk1e/swedish-grammaticality-modernbert-large"
 
 
 def resolve_model_path(model_arg: str) -> str:

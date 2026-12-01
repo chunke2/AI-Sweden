@@ -3,7 +3,8 @@
 **Author:** Shuchang Hu  
 **Task:** AI Sweden Master's Thesis Selection Task — Swedish Grammaticality Scoring  
 **Code:** https://github.com/chunke2/AI-Sweden  
-**Model / Dataset:** *(Fill in Hugging Face Model ID and Hugging Face Dataset ID after running `publish_hf.py`)*
+**Model:** `Chunk1e/swedish-grammaticality-modernbert-large` (https://huggingface.co/Chunk1e/swedish-grammaticality-modernbert-large)  
+**Dataset:** `Chunk1e/swedish-grammaticality-scoring` (https://huggingface.co/datasets/Chunk1e/swedish-grammaticality-scoring)
 
 ---
 

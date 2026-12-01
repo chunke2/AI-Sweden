@@ -47,7 +47,7 @@ def main():
         "validation_graded": load_dataset("json", data_files=str(data_dir / "val_graded.jsonl"), split="train"),
     })
     ds.push_to_hub(args.dataset_repo)
-    print(f"Dataset published: https://huggingface.co/{args.dataset_repo}")
+    print(f"Dataset published: https://huggingface.co/datasets/{args.dataset_repo}")
 
 
 if __name__ == "__main__":
