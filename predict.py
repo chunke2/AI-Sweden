@@ -16,8 +16,8 @@ from pathlib import Path
 import torch
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-# Local fallback if present; update to published Hugging Face Model ID before final submission
-DEFAULT_MODEL = "models/best"
+# Published Hugging Face Model ID (works out-of-the-box without local weights)
+DEFAULT_MODEL = "Chunk1e/swedish-grammaticality-modernbert-large"
 
 
 def resolve_model_path(model_arg: str) -> str:
@@ -42,10 +42,16 @@ def predict_scores(
         dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
 
     tokenizer = AutoTokenizer.from_pretrained(model_path)
-    model = AutoModelForSequenceClassification.from_pretrained(
-        model_path,
-        dtype=dtype,
-    )
+    try:
+        model = AutoModelForSequenceClassification.from_pretrained(
+            model_path,
+            dtype=dtype,
+        )
+    except TypeError:
+        model = AutoModelForSequenceClassification.from_pretrained(
+            model_path,
+            torch_dtype=dtype,
+        )
     if hasattr(model.config, "reference_compile"):
         model.config.reference_compile = False
     model = model.to(device).eval()
